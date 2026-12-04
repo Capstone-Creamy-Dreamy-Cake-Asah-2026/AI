@@ -13,15 +13,13 @@ OUT = Path(__file__).parent / "index"
 
 
 def item_text(row) -> str:
-    # Sengaja Bahasa Indonesia: harus sebahasa dengan query user agar embedding cocok.
-    return (
-        f"{row['label']}. {row['deskripsi']}. Varian: {row['varian']}. "
-        f"Cocok untuk {row['estimasi_orang']} orang. Harga mulai {row['harga_start']}."
-    )
+    # Varian/harga/porsi sama untuk satu label, jadi tidak di-embed; itu diurus skor di recommend().
+    return f"{row['label']}. {row['deskripsi']}"
 
 
 def main():
     df = pd.read_csv(CSV_PATH)
+    df["varian"] = df["varian"].map(json.loads)  # string JSON -> list, agar items.json tidak perlu di-parse lagi
     texts = [item_text(r) for _, r in df.iterrows()]
 
     model = SentenceTransformer(MODEL)

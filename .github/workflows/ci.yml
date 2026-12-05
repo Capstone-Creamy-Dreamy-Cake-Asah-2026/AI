@@ -3,8 +3,10 @@ name: CI
 on:
   push:
     branches: [main, dev]
+    paths-ignore: ["notebook/**", "**.md"]  # perubahan notebook/dokumen tidak perlu test & build image
   pull_request:
     branches: [main, dev]
+    paths-ignore: ["notebook/**", "**.md"]
   # tombol "Run workflow" di tab Actions, mis. untuk rebuild image setelah data.csv di Gist berubah
   workflow_dispatch:
 

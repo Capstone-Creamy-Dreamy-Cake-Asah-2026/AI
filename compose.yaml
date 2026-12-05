@@ -1,0 +1,13 @@
+services:
+  api:
+    # TAG=dev docker compose up -d  -> pakai image dari branch dev
+    image: cristevaan/creemy-api:${TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "${PORT:-8080}:8000"
+    env_file:
+      - .env
+    # Folder gambar di-mount ke path yang sama, jadi IMAGE_DIR dari .env langsung cocok di dalam container.
+    # Pakai CDN (IMAGE_DIR kosong di .env)? Hapus 2 baris volumes ini, kalau tidak compose error "invalid spec".
+    volumes:
+      - ${IMAGE_DIR}:${IMAGE_DIR}:ro

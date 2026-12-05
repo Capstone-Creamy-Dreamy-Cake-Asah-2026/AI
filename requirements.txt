@@ -1,0 +1,6 @@
+fastapi[standard]
+sentence-transformers
+numpy
+pandas
+groq
+pytest

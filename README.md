@@ -1,5 +1,130 @@
 # creemy-api
 
+## Permasalahan yang diselesaikan
+
+Pelanggan [Creamy Dreamy Cake](https://www.instagram.com/creamydreamy_cake/) perlu tahu desain, harga, dan
+porsi kue sebelum memesan. Creemy adalah fitur tambahan untuk membantu menjawab pertanyaan itu:
+
+| Kebutuhan pelanggan | Yang dilakukan Creemy |
+|---|---|
+| Punya foto kue, tapi tidak tahu jenis dan harganya | Mengenali jenis kue dari foto, lalu menampilkan varian dan harganya |
+| Mencari desain, mis. "kue ulang tahun biru, 200 ribuan, 8 orang" | Merekomendasikan desain sesuai tema, budget, dan jumlah orang |
+| Ingin bertanya dengan bahasa sehari-hari | Menjawab lewat chatbot berbahasa Indonesia |
+
+### Model klasifikasi gambar
+
+Model ini dilatih sendiri di `notebook/cake_image_classification.ipynb`. Dari satu foto, model menebak satu dari
+9 jenis kue: 2 tier cake, bento cake, boucake, cake, cheesecake, combo, cupcake, custom cake, dan double bento cake.
+
+- **Arsitektur:** MobileNetV2 dengan bobot awal ImageNet (*transfer learning*), lalu *fine-tuning*.
+- **Data:** 1.236 foto, dibagi menjadi 927 latih, 185 validasi, dan 124 uji. Data latih ditambah 627 gambar augmentasi.
+
+#### Perbandingan model
+
+Tiga model dilatih dan diuji dengan data yang sama, lalu dinilai dengan metrik yang sama. *Macro F1* adalah rata-rata
+nilai F1 semua jenis kue dengan bobot yang sama, jadi jenis yang fotonya sedikit tetap diperhitungkan.
+
+| Model | Akurasi validasi | Macro F1 validasi | Akurasi uji | Macro F1 uji | Ukuran |
+|---|---|---|---|---|---|
+| CNN biasa (tanpa *transfer learning*) | 57,84% | 0,375 | 60,48% | 0,395 | 14 MB |
+| **MobileNetV2 (dipilih)** | **91,89%** | **0,747** | **95,97%** | **0,897** | **21 MB** |
+| ResNet50V2 | 93,51% | 0,763 | 95,16% | 0,858 | 113 MB |
+
+**Alasan memilih MobileNetV2:**
+
+Model dipilih dari macro F1 validasi. Akurasi saja kurang adil karena sebagian besar foto adalah cake dan bento cake.
+Selisih di bawah 0,05 dianggap seri, lalu dipilih model yang paling kecil.
+
+- **Dibanding CNN biasa:** macro F1 validasi MobileNetV2 hampir dua kali lipat (0,747 dan 0,375). Foto yang tersedia
+  terlalu sedikit untuk melatih model dari nol.
+- **Dibanding ResNet50V2:** macro F1 validasi ResNet50V2 hanya unggul 0,016, jadi dianggap seri. MobileNetV2 dipilih
+  karena sekitar 5 kali lebih kecil. Ukuran ResNet50V2 juga melebihi batas 100 MB per file di GitHub.
+
+Data uji tidak dipakai untuk memilih model. Tiap model baru dilatih satu kali, jadi selisih kecil antara MobileNetV2 dan
+ResNet50V2 bisa berubah kalau dilatih ulang.
+
+**Kelemahan:**
+
+- Akurasi uji 95,97% terutama menggambarkan cake dan bento cake, yang mengisi 86% data uji. Lima jenis (2 tier cake,
+  boucake, cheesecake, combo, double bento cake) hanya punya 1–3 gambar uji, jadi hasil per jenisnya belum bisa dipercaya.
+- Akurasi latih 99,87%, lebih tinggi dari validasi (91,89%), tanda model sedikit *overfitting*.
+- Model selalu memilih salah satu jenis, termasuk untuk foto yang bukan kue. Karena itu, tebakan dengan
+  confidence < 0,6 dianggap tidak dikenali.
+
+## Sumber data dan komponen
+
+### Data
+
+| Data | Sumber |
+|---|---|
+| Foto kue | Instagram toko, [@creamydreamy_cake](https://www.instagram.com/creamydreamy_cake/), dipakai dengan izin toko |
+| Dataset foto (`labeling_data_cdc3.zip`) | [Google Drive](https://drive.google.com/file/d/1sOlQZnnbkZi_OmL8s1s4uDJGgBSbJgq9/view?usp=drive_link) |
+| Jenis kue (label) | Pricelist toko, disesuaikan lagi. Tiap foto dilabeli manual oleh tim |
+| Varian dan harga | Pricelist toko, dipakai dengan izin toko |
+| Porsi (`estimasi_orang`) | Perkiraan tim, bukan angka resmi toko |
+| Deskripsi desain | Dibuat otomatis di `notebook/cake_descriptor.ipynb` dengan Qwen3-VL-4B, jadi bisa keliru |
+
+Gabungannya ada di `recommendations/data.csv`: 1.236 foto beserta jenis, deskripsi, dan variannya.
+
+### API dan layanan
+
+**API data publik: tidak ada.** Layanan luar yang dipakai:
+
+| Layanan | Kegunaan |
+|---|---|
+| [Groq API](https://console.groq.com/docs) | Menjalankan LLM untuk `/chat` |
+| [Hugging Face Hub](https://huggingface.co) | Mengunduh model siap pakai |
+| [Google Drive](https://drive.google.com) | Menyimpan dataset foto |
+| [Google Colab](https://colab.research.google.com) dan [Kaggle](https://www.kaggle.com) | Menjalankan notebook dengan GPU |
+| [GitHub Actions](https://docs.github.com/actions) dan [Docker Hub](https://hub.docker.com) | CI dan penyimpanan image |
+
+### Model
+
+| Model | Kegunaan | Lisensi |
+|---|---|---|
+| [MobileNetV2 (Keras Applications)](https://keras.io/api/applications/mobilenet/) | Dasar model klasifikasi, bobot awal dari [ImageNet](https://image-net.org) | Apache-2.0 |
+| [intfloat/multilingual-e5-small](https://huggingface.co/intfloat/multilingual-e5-small) | Embedding untuk pencarian desain | MIT |
+| [openai/gpt-oss-120b](https://huggingface.co/openai/gpt-oss-120b) lewat Groq | Chatbot (default, bisa diganti lewat `GROQ_MODEL`) | Apache-2.0 |
+| [Qwen/Qwen3-VL-4B-Instruct](https://huggingface.co/Qwen/Qwen3-VL-4B-Instruct) | Menulis deskripsi desain, tidak dijalankan di API | Apache-2.0 |
+
+### Library
+
+API dan test (`requirements.txt`):
+
+| Library | Kegunaan | Lisensi |
+|---|---|---|
+| [FastAPI](https://pypi.org/project/fastapi/) (`[standard]`, termasuk Uvicorn) | Server API | MIT (Uvicorn: BSD-3-Clause) |
+| [sentence-transformers](https://pypi.org/project/sentence-transformers/) (memakai [PyTorch](https://pypi.org/project/torch/)) | Menjalankan model embedding | Apache-2.0 (PyTorch: BSD-3-Clause dan lainnya) |
+| [ai-edge-litert](https://pypi.org/project/ai-edge-litert/) | Menjalankan model TFLite | Apache-2.0 |
+| [groq](https://pypi.org/project/groq/) | Client Groq API | Apache-2.0 |
+| [NumPy](https://pypi.org/project/numpy/) | Perhitungan array | BSD-3-Clause dan lainnya |
+| [pandas](https://pypi.org/project/pandas/) | Membaca `data.csv` | BSD-3-Clause |
+| [Pillow](https://pypi.org/project/Pillow/) | Membaca gambar | MIT-CMU |
+| [pytest](https://pypi.org/project/pytest/) | Test | MIT |
+
+Hanya di notebook (NumPy, pandas, Pillow, dan PyTorch di atas juga dipakai):
+
+| Library | Kegunaan | Lisensi |
+|---|---|---|
+| [TensorFlow](https://pypi.org/project/tensorflow/) dan [tf_keras](https://pypi.org/project/tf-keras/) | Melatih model klasifikasi | Apache-2.0 |
+| [tensorflowjs](https://pypi.org/project/tensorflowjs/) | Ekspor model ke TFJS | Apache-2.0 |
+| [scikit-learn](https://pypi.org/project/scikit-learn/) | Membagi data dan evaluasi | BSD-3-Clause |
+| [Matplotlib](https://pypi.org/project/matplotlib/) | Grafik | Matplotlib License |
+| [seaborn](https://pypi.org/project/seaborn/) | Grafik | BSD-3-Clause |
+| [Transformers](https://pypi.org/project/transformers/) dan [Accelerate](https://pypi.org/project/accelerate/) | Menjalankan Qwen3-VL | Apache-2.0 |
+| [gdown](https://pypi.org/project/gdown/) | Mengunduh dataset dari Google Drive | MIT |
+| [tqdm](https://pypi.org/project/tqdm/) | Progress bar | MPL-2.0 dan MIT |
+
+### Data pribadi
+
+- **Nama orang di `data.csv`:** prompt pembuat deskripsi sudah melarang model menulis nama orang. Namun, pada beberapa
+  foto, nama dari tulisan di kue (mis. ucapan ulang tahun) kadang masih terbawa. Nama ini belum dihapus dan ikut masuk
+  ke image Docker.
+- **Chat pengguna:** teks percakapan dikirim ke Groq untuk diproses. Server tidak menyimpannya.
+- **Foto pengguna:** hanya diproses di server dan tidak disimpan. Groq hanya menerima hasil tebakan jenis kuenya.
+
+## Menjalankan
+
 Semua perintah dijalankan dari root proyek.
 
 ```bash

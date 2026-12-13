@@ -6,6 +6,7 @@ from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException
 from fastapi.staticfiles import StaticFiles
+from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
 from chatbot.chat import ChatError, MissingApiKeyError, chat
@@ -27,6 +28,17 @@ if not IMAGE_BASE_URL:
 IMAGE_DIR = os.environ.get("IMAGE_DIR")
 
 app = FastAPI(title="Creemy API")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "https://creamydreamycake.vercel.app",
+        "http://localhost:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 if IMAGE_DIR:
     app.mount("/images", StaticFiles(directory=IMAGE_DIR), name="images")

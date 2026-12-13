@@ -9,5 +9,5 @@ services:
       - .env
     # Folder gambar di-mount ke path yang sama, jadi IMAGE_DIR dari .env langsung cocok di dalam container.
     # Pakai CDN (IMAGE_DIR kosong di .env)? Hapus 2 baris volumes ini, kalau tidak compose error "invalid spec".
-    volumes:
-      - ${IMAGE_DIR}:${IMAGE_DIR}:ro
+    # volumes:
+    #   - ${IMAGE_DIR}:${IMAGE_DIR}:ro

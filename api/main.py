@@ -9,7 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
-from chatbot.chat import ChatError, MissingApiKeyError, chat
+from chatbot.chat import ChatError, ChatRateLimitError, ChatTimeoutError, MissingApiKeyError, chat
 from classifier.classifier import MAX_IMAGE_BYTES, InvalidImageError, classify
 from recommendations.recommendation import LABELS, InvalidInputError, recommend
 
@@ -130,6 +130,10 @@ def chat_with_bot(request: ChatRequest) -> dict:
         raise HTTPException(status_code=422, detail=str(error))
     except MissingApiKeyError as error:
         raise HTTPException(status_code=503, detail=str(error))
+    except ChatRateLimitError as error:
+        raise HTTPException(status_code=429, detail=str(error))
+    except ChatTimeoutError as error:
+        raise HTTPException(status_code=504, detail=str(error))
     except ChatError as error:
         raise HTTPException(status_code=502, detail=str(error))
 

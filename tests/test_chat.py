@@ -1,7 +1,9 @@
 import json
 from types import SimpleNamespace
 
+import httpx
 from fastapi.testclient import TestClient
+from groq import APIConnectionError, APITimeoutError, RateLimitError
 
 import chatbot.chat as chat_module
 from api.main import MAX_CHAT_MESSAGES, app
@@ -20,16 +22,23 @@ class FakeGroq:
 
     def create(self, model, messages, tools):
         self.sent_conversations.append(list(messages))
-        return SimpleNamespace(choices=[SimpleNamespace(message=self.replies.pop(0))])
+        reply = self.replies.pop(0)
+        if isinstance(reply, Exception):
+            raise reply
+        return SimpleNamespace(choices=[SimpleNamespace(message=reply)])
 
 
 def text_reply(text):
     return SimpleNamespace(content=text, tool_calls=None)
 
 
-def tool_reply(arguments):
-    function = SimpleNamespace(name="recommend_cakes", arguments=json.dumps(arguments))
+def raw_tool_reply(arguments_str):
+    function = SimpleNamespace(name="recommend_cakes", arguments=arguments_str)
     return SimpleNamespace(content=None, tool_calls=[SimpleNamespace(id="call_1", function=function)])
+
+
+def tool_reply(arguments):
+    return raw_tool_reply(json.dumps(arguments))
 
 
 def ask(text):
@@ -83,7 +92,69 @@ def test_too_many_tool_rounds_is_502(monkeypatch):
 def test_missing_api_key_is_503(monkeypatch):
     monkeypatch.setattr(chat_module, "_client", None)
 
-    assert ask("halo").status_code == 503
+    response = ask("halo")
+    assert response.status_code == 503
+    assert "GROQ_API_KEY" not in response.json()["detail"]
+
+
+def test_rate_limit_error_is_429(monkeypatch):
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    error = RateLimitError("rate limit", response=httpx.Response(429, request=request), body=None)
+    monkeypatch.setattr(chat_module, "_client", FakeGroq([error]))
+
+    response = ask("halo")
+
+    assert response.status_code == 429
+    detail = response.json()["detail"]
+    assert "batas" in detail.lower() or "sibuk" in detail.lower()
+    assert "groq" not in detail.lower()
+
+
+def test_timeout_error_is_504(monkeypatch):
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    monkeypatch.setattr(chat_module, "_client", FakeGroq([APITimeoutError(request=request)]))
+
+    response = ask("halo")
+
+    assert response.status_code == 504
+    detail = response.json()["detail"]
+    assert "lambat" in detail.lower()
+    assert "groq" not in detail.lower()
+
+
+def test_groq_error_is_502(monkeypatch):
+    request = httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")
+    monkeypatch.setattr(chat_module, "_client", FakeGroq([APIConnectionError(request=request)]))
+
+    response = ask("halo")
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert "gangguan" in detail.lower()
+    assert "groq" not in detail.lower()
+
+
+def test_malformed_tool_json_is_sent_back_to_llm(monkeypatch):
+    fake = FakeGroq([raw_tool_reply("{bukan json"), text_reply("Maaf, coba lagi")])
+    monkeypatch.setattr(chat_module, "_client", fake)
+
+    response = ask("kue ulang tahun")
+
+    assert response.status_code == 200
+    assert response.json()["reply"] == "Maaf, coba lagi"
+    assert fake.sent_conversations[1][-1]["role"] == "tool"
+    assert "Error:" in fake.sent_conversations[1][-1]["content"]
+
+
+def test_invalid_tool_argument_types_are_sent_back_to_llm(monkeypatch):
+    fake = FakeGroq([tool_reply({"budget": "200rb"}), text_reply("Baik")])
+    monkeypatch.setattr(chat_module, "_client", fake)
+
+    response = ask("kue 200rb")
+
+    assert response.status_code == 200
+    assert fake.sent_conversations[1][-1]["role"] == "tool"
+    assert "Error:" in fake.sent_conversations[1][-1]["content"]
 
 
 def test_invalid_messages_are_rejected():

@@ -1,7 +1,7 @@
 import json
 import os
 
-from groq import Groq, GroqError
+from groq import APITimeoutError, Groq, GroqError, RateLimitError
 
 from classifier.classifier import classify
 from recommendations.recommendation import LABELS, InvalidInputError, cake_class_info, recommend
@@ -14,9 +14,17 @@ MAX_TOOL_ROUNDS = 3
 TOP_K = 3
 # Dipakai kalau user mengirim gambar tanpa teks.
 DEFAULT_IMAGE_QUESTION = "Kue apa ini dan berapa harganya?"
+# Timeout per panggilan ke Groq (detik) agar request tidak menggantung lama saat layanan lambat.
+GROQ_TIMEOUT_SECONDS = 25.0
+# Tanpa retry otomatis: saat kena 429 (batas kuota) atau timeout, segera beri tahu user daripada menunggu lama.
+GROQ_MAX_RETRIES = 0
 
 # Dibuat sekali saat import. None kalau key belum diisi, agar /recommend tetap jalan tanpa key.
-_client = Groq() if os.environ.get("GROQ_API_KEY") else None
+_client = (
+    Groq(timeout=GROQ_TIMEOUT_SECONDS, max_retries=GROQ_MAX_RETRIES)
+    if os.environ.get("GROQ_API_KEY")
+    else None
+)
 
 SYSTEM_PROMPT = """Kamu adalah asisten toko kue dari 'Creamy Dreamy Cake', bernama 'Creemy'. Jawab dalam bahasa Indonesia yang ramah dan singkat.
 - Hanya bahas kue Creemy. Tolak pertanyaan di luar itu dengan sopan.
@@ -89,7 +97,15 @@ class MissingApiKeyError(Exception):
 
 
 class ChatError(Exception):
-    """Groq gagal, atau bot terlalu banyak memanggil tool. API membalas 502."""
+    """Layanan AI gagal atau mengembalikan respons tidak valid. API membalas 502."""
+
+
+class ChatRateLimitError(ChatError):
+    """Layanan AI mencapai batas kuota / rate limit. API membalas 429."""
+
+
+class ChatTimeoutError(ChatError):
+    """Layanan AI terlalu lambat merespons. API membalas 504."""
 
 
 def chat(messages: list[dict], image: bytes | None = None) -> tuple[str, list[dict], dict | None]:
@@ -104,7 +120,10 @@ def chat(messages: list[dict], image: bytes | None = None) -> tuple[str, list[di
     - classification: hasil classify() untuk gambar, atau None kalau tidak ada gambar.
     """
     if _client is None:
-        raise MissingApiKeyError("GROQ_API_KEY belum diisi")
+        raise MissingApiKeyError(
+            "Layanan chatbot sedang tidak tersedia saat ini. "
+            "Silakan coba lagi nanti atau hubungi admin lewat Instagram @creamydreamy_cake."
+        )
 
     cakes = []
     classification = None
@@ -131,7 +150,10 @@ def chat(messages: list[dict], image: bytes | None = None) -> tuple[str, list[di
                 result = f"Error: {error}"
             conversation.append({"role": "tool", "tool_call_id": tool_call.id, "content": result})
 
-    raise ChatError(f"Bot memanggil tool lebih dari {MAX_TOOL_ROUNDS} kali")
+    raise ChatError(
+        "Maaf, chatbot tidak dapat menyelesaikan permintaan saat ini. "
+        "Silakan coba ulangi pertanyaan dengan lebih singkat."
+    )
 
 
 def _describe_image(classification: dict) -> tuple[str, list[dict]]:
@@ -158,8 +180,21 @@ def _add_note_to_last_message(messages: list[dict], note: str) -> list[dict]:
 def _ask_groq(conversation: list[dict]):
     try:
         response = _client.chat.completions.create(model=MODEL, messages=conversation, tools=[RECOMMEND_TOOL])
+    except RateLimitError as error:
+        raise ChatRateLimitError(
+            "Layanan chatbot sedang sibuk atau mencapai batas penggunaan sementara. "
+            "Silakan coba lagi beberapa saat lagi."
+        ) from error
+    except APITimeoutError as error:
+        raise ChatTimeoutError(
+            "Layanan chatbot sedang lambat merespons. Silakan coba lagi beberapa saat lagi."
+        ) from error
     except GroqError as error:
-        raise ChatError("Gagal menghubungi Groq") from error
+        raise ChatError(
+            "Maaf, layanan chatbot sedang mengalami gangguan. Silakan coba lagi beberapa saat lagi."
+        ) from error
+    if not response.choices:
+        raise ChatError("Maaf, layanan chatbot tidak memberikan jawaban. Silakan coba lagi.")
     return response.choices[0].message
 
 
@@ -181,13 +216,34 @@ def _assistant_tool_message(message) -> dict:
 
 def _run_recommend(arguments_json: str) -> list[dict]:
     # Argumen datang dari LLM: ambil hanya yang kita kenal, jangan **arguments.
-    arguments = json.loads(arguments_json)
+    try:
+        arguments = json.loads(arguments_json or "{}")
+    except (TypeError, json.JSONDecodeError) as error:
+        raise InvalidInputError("Argumen tool bukan JSON yang valid") from error
+    if not isinstance(arguments, dict):
+        raise InvalidInputError("Argumen tool harus berupa JSON objek")
+
+    query = arguments.get("query", "")
+    label = arguments.get("label")
+    budget = arguments.get("budget")
+    budget_strict = arguments.get("budget_strict", False)
+    people = arguments.get("people")
+
+    if not isinstance(query, str):
+        raise InvalidInputError("query harus berupa teks")
+    if label is not None and (not isinstance(label, list) or not all(isinstance(item, str) for item in label)):
+        raise InvalidInputError("label harus berupa daftar teks")
+    if budget is not None and (isinstance(budget, bool) or not isinstance(budget, int)):
+        raise InvalidInputError("budget harus berupa angka bulat")
+    if people is not None and (isinstance(people, bool) or not isinstance(people, int) or people < 1):
+        raise InvalidInputError("people harus berupa angka bulat >= 1")
+
     return recommend(
-        query=arguments.get("query", ""),
-        label=arguments.get("label"),
-        budget=arguments.get("budget"),
-        budget_strict=arguments.get("budget_strict", False),
-        people=arguments.get("people"),
+        query=query,
+        label=label,
+        budget=budget,
+        budget_strict=bool(budget_strict),
+        people=people,
         top_k=TOP_K,
     )
 
